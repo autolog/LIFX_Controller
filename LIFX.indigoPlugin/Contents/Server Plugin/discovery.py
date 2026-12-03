@@ -219,11 +219,26 @@ class ThreadDiscovery(threading.Thread):
             max_len_ip_address = 0
             number_of_lifx_devices_discovered = 0
             for lifx_device in lifxlan_devices:
-                try:
-                    lifx_device.refresh()
-                except WorkflowException:
-                    self.d_logger.error(f"Refresh Error for LIFX device:\n{lifx_device}\n")
+                # Refresh the device, retrying on timeout: refresh() makes several requests, each with a
+                # single short attempt, so one lost UDP reply (common at startup) fails the whole refresh.
+                # Never log str(lifx_device) here: Device.__str__() calls refresh() again and can itself raise.
+                refresh_max_attempts = 3
+                refresh_error = None
+                for refresh_attempt in range(1, refresh_max_attempts + 1):
+                    try:
+                        lifx_device.refresh()
+                        refresh_error = None
+                        break
+                    except WorkflowException as exception_error:
+                        refresh_error = exception_error
+                        if refresh_attempt < refresh_max_attempts:
+                            self.thread_stop.wait(0.5)  # Brief pause before retrying (returns early if stopping)
+                if refresh_error is not None:
+                    self.d_logger.error(f"Refresh Error for LIFX device with MAC address '{lifx_device.mac_addr}' at IP address '{lifx_device.ip_addr}'"
+                                        f" after {refresh_max_attempts} attempts - device skipped for this discovery: {refresh_error}")
                     continue
+                if refresh_attempt > 1:
+                    self.d_logger.warning(f"LIFX device '{str(lifx_device.label).rstrip()}' [{lifx_device.mac_addr}] refreshed after {refresh_attempt} attempts")
 
                 #  Now store information about the discovered LIFX device
                 return_ok, return_message = store_discovered_lifx_device(self.globals[K_DISCOVERY], lifx_device)
